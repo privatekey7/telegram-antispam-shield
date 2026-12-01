@@ -14,7 +14,7 @@ RUN cargo build --release --locked \
 # Distroless: glibc, CA certificates and nothing else. No shell, no package
 # manager, so a compromised process has no tools to work with. Debian 13
 # matches the builder's glibc.
-FROM gcr.io/distroless/cc-debian13@sha256:58e12be899275afaa05f1b03051ab19037ed7f252528e57a3a9ad7e220a62578 AS runtime
+FROM gcr.io/distroless/cc-debian13@sha256:e8343d4a7da8bb210df0c3ea29de38bbadbba6c773bed0cd8bde506fca3a5c44 AS runtime
 
 COPY --from=builder /app/target/release/telegram-antispam-shield \
      /usr/local/bin/telegram-antispam-shield

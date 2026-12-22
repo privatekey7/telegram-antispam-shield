@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   hours, so "edits" of older ones are now skipped and logged as
   `stale_edit_ignored`.
 
+### Security
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659): 1.0.154 could
+  overflow the stack while parsing untrusted JSON. `serde` moves to 1.0.230,
+  since 1.0.229 was yanked.
+
 ## [0.4.1] - 2026-11-25
 
 ### Fixed

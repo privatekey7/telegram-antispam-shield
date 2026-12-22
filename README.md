@@ -286,6 +286,8 @@ Incoming message
   into an ad is still caught. An edit is not a new message: it skips
   anti-flood, is not recorded for the repeat and campaign rules, earns no
   trust and runs no admin commands. Trusted members and admins stay exempt.
+  Members can edit a message for 48 hours, so later "edits" (Telegram sends
+  them when a message's hidden fields change) are ignored.
 - **Anti-flood** (`src/flood.rs`) keeps a short in-memory window of each user's
   recent messages per chat. It sees every message type, including stickers and
   media. Offence counters live in memory and reset when the bot restarts.

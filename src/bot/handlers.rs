@@ -30,6 +30,11 @@ Private: /status (owner). In a group, admins with the \"Ban users\" and \
 const STATUS_FOR_OTHERS: &str = "🛡 Anti-Spam Shield is running. \
 /status details are only for the bot's owner (ANTISPAM_OWNER_ID).";
 
+/// How old a message may be for its edit to be judged. Members can edit their
+/// messages for 48 hours; the extra hour covers late delivery. Only people
+/// who may pin messages can edit later, and those are normally admins.
+const EDIT_WINDOW_SECS: i64 = 49 * 60 * 60;
+
 pub async fn on_message(bot: Bot, msg: Message, state: Arc<AppState>) -> ResponseResult<()> {
     if msg.chat.is_private() {
         return on_private_message(&bot, &msg, &state).await;
@@ -85,14 +90,32 @@ pub async fn on_message(bot: Bot, msg: Message, state: Arc<AppState>) -> Respons
 /// An edited group message is checked like a new one, so a member cannot
 /// post something harmless and later edit it into spam. Edits run no
 /// commands and count toward neither flood, repeats nor trust.
+///
+/// Telegram also sends `edited_message` when nobody edited anything (a field
+/// the bot does not see changed), even for messages from months ago. Members
+/// cannot edit those any more, so they are skipped (see [`is_stale_edit`]).
 pub async fn on_edited_message(bot: Bot, msg: Message, state: Arc<AppState>) -> ResponseResult<()> {
     if !(msg.chat.is_group() || msg.chat.is_supergroup()) {
         return Ok(());
     }
-    if chat_allowed(&bot, &state, msg.chat.id).await {
-        moderate(&bot, &state, &msg, true).await;
+    if !chat_allowed(&bot, &state, msg.chat.id).await {
+        return Ok(());
     }
+    if is_stale_edit(&msg, trust::unix_now()) {
+        tracing::info!(
+            chat = msg.chat.id.0,
+            message = msg.id.0,
+            "stale_edit_ignored"
+        );
+        return Ok(());
+    }
+    moderate(&bot, &state, &msg, true).await;
     Ok(())
+}
+
+/// Whether `msg` is too old for a member to have edited it at `now_unix`.
+fn is_stale_edit(msg: &Message, now_unix: i64) -> bool {
+    now_unix.saturating_sub(msg.date.timestamp()) > EDIT_WINDOW_SECS
 }
 
 /// Check one group message (or an edit of one) and act on the decision.
@@ -597,6 +620,29 @@ mod tests {
         let gap = sent_at(&later, anchor).duration_since(sent_at(&earlier, anchor));
 
         assert_eq!(gap, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn an_edit_of_a_message_from_months_ago_is_stale() {
+        // Arrange: nobody edited the message, yet Telegram reports an "edit".
+        let posted = 1_800_000_000;
+        let msg = message(serde_json::json!({"date": posted, "text": "https://example.com"}));
+
+        // Act
+        let stale = is_stale_edit(&msg, posted + 200 * 24 * 60 * 60);
+
+        // Assert
+        assert!(stale);
+    }
+
+    #[test]
+    fn an_edit_within_telegrams_48_hours_is_judged() {
+        let posted = 1_800_000_000;
+        let msg = message(serde_json::json!({"date": posted}));
+
+        assert!(!is_stale_edit(&msg, posted + 48 * 60 * 60));
+        assert!(!is_stale_edit(&msg, posted + EDIT_WINDOW_SECS));
+        assert!(is_stale_edit(&msg, posted + EDIT_WINDOW_SECS + 1));
     }
 
     #[test]

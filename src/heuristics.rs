@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn flags_adult_ads_in_names() {
         let names = [
-            "🔞 раздеватор по фото 🍌 NEWTONCONFIRMATION",
+            "🔞 раздеватор по фото 🍌 EXAMPLE_PROMO",
             "Раздену любую девушку по фото",
             "Нюдсы бесплатно",
             "Free nudes here",

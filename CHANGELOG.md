@@ -6,6 +6,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-22
+
+### Fixed
+- Old messages are no longer judged as fresh edits. Telegram sometimes sends
+  `edited_message` for a message nobody edited, however old it is, and the bot
+  could delete it and punish its author. Members can edit a message for 48
+  hours, so "edits" of older ones are now skipped and logged as
+  `stale_edit_ignored`.
+
+### Security
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659): 1.0.154 could
+  overflow the stack while parsing untrusted JSON. `serde` moves to 1.0.230,
+  since 1.0.229 was yanked.
+
 ## [0.4.1] - 2026-11-25
 
 ### Fixed
@@ -403,7 +417,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Multi-stage, non-root Dockerfile and Railway deploy config.
 - GitHub Actions CI: rustfmt, clippy, tests, `cargo audit`, gitleaks.
 
-[Unreleased]: https://github.com/privatekey7/telegram-antispam-shield/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/privatekey7/telegram-antispam-shield/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/privatekey7/telegram-antispam-shield/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/privatekey7/telegram-antispam-shield/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/privatekey7/telegram-antispam-shield/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/privatekey7/telegram-antispam-shield/compare/v0.3.0...v0.3.1

@@ -315,17 +315,17 @@ mod tests {
             "message": {
                 "message_id": 10,
                 "date": 1761335100,
-                "chat": {"id": -1004302764108_i64, "type": "supergroup", "title": "t"},
-                "from": {"id": 223217484, "is_bot": false, "first_name": "A"},
+                "chat": {"id": -1001234567890_i64, "type": "supergroup", "title": "t"},
+                "from": {"id": 111111111, "is_bot": false, "first_name": "A"},
                 "text": "/spam",
                 "entities": [{"type": "bot_command", "offset": 0, "length": 5}],
                 "external_reply": {
                     "origin": {
                         "type": "user",
                         "date": 1761334320,
-                        "sender_user": {"id": 2098633721, "is_bot": false, "first_name": "M"}
+                        "sender_user": {"id": 222222222, "is_bot": false, "first_name": "M"}
                     },
-                    "chat": {"id": -5500889472_i64, "type": "group", "title": "t"},
+                    "chat": {"id": -5000000001_i64, "type": "group", "title": "t"},
                     "message_id": 3
                 }
             }
@@ -364,12 +364,12 @@ mod tests {
     fn dropped_quote_is_remembered() {
         let mut raw = command_replying_elsewhere();
         raw["message"]["message_id"] = serde_json::json!(20);
-        assert!(!quoted_another_chat(-1004302764108, 20));
+        assert!(!quoted_another_chat(-1001234567890, 20));
 
         parse(&mut raw).unwrap();
 
-        assert!(quoted_another_chat(-1004302764108, 20));
-        assert!(!quoted_another_chat(-1004302764108, 21));
+        assert!(quoted_another_chat(-1001234567890, 20));
+        assert!(!quoted_another_chat(-1001234567890, 21));
         assert!(!quoted_another_chat(-1, 20));
     }
 
@@ -392,7 +392,7 @@ mod tests {
         assert_eq!(repair(&mut raw), 0);
         assert!(raw["message"].get("external_reply").is_some());
         parse(&mut raw).unwrap();
-        assert!(!quoted_another_chat(-1004302764108, 30), "teloxide sees it");
+        assert!(!quoted_another_chat(-1001234567890, 30), "teloxide sees it");
     }
 
     fn poller() -> Poller {

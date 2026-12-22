@@ -507,7 +507,7 @@ mod tests {
     fn an_ad_in_a_newcomers_name_is_judged_once_per_join() {
         let mut shield = shield();
         let now = Instant::now();
-        let name = "🔞 раздеватор по фото 🍌 @NEWTONCONFIRMATION";
+        let name = "🔞 раздеватор по фото 🍌 @EXAMPLE_PROMO";
 
         assert!(shield.joined(CHAT, 9, now));
         assert_eq!(

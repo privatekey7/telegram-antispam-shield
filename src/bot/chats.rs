@@ -7,6 +7,7 @@ use teloxide::prelude::*;
 use teloxide::types::{ChatId, ChatMemberKind, UserId};
 
 use telegram_antispam_shield::access::AdminRights;
+use telegram_antispam_shield::links;
 
 use super::AppState;
 
@@ -22,6 +23,9 @@ pub struct ChatInfo {
     admins: HashMap<u64, AdminRights>,
     /// The channel whose posts are auto-forwarded into this group, if any.
     linked_channel: Option<i64>,
+    /// Keys (see [`links::account_key`]) of the group, its linked channel and
+    /// its admins.
+    own_accounts: Vec<String>,
 }
 
 /// After a failed fetch, the chat is not asked about again for this long.
@@ -139,6 +143,17 @@ pub async fn is_linked_channel(bot: &Bot, state: &AppState, chat: ChatId, channe
     .unwrap_or(false)
 }
 
+/// Keys of the accounts that belong to `chat`: the group itself, its linked
+/// channel, its admins and the bot.
+pub async fn own_accounts(bot: &Bot, state: &AppState, chat: ChatId) -> Vec<String> {
+    let ttl = cache_ttl(state);
+    let mut own = with_chat_info(bot, state, chat, ttl, |info| info.own_accounts.clone())
+        .await
+        .unwrap_or_default();
+    own.extend(links::account_key(&state.bot_username));
+    own
+}
+
 /// Run `read` on the cached [`ChatInfo`] for `chat`, refreshing it first when
 /// older than `ttl`. Returns `None` when the info cannot be fetched at all.
 ///
@@ -168,27 +183,44 @@ async fn with_chat_info<T>(
 
 /// Admins and linked channel of `chat`; `None` if the admin list is unavailable.
 async fn fetch(bot: &Bot, chat: ChatId, now: Instant) -> Option<ChatInfo> {
-    let admins = match bot.get_chat_administrators(chat).await {
-        Ok(admins) => admins
-            .iter()
-            .filter_map(|m| Some((m.user.id.0, rights_of(&m.kind)?)))
-            .collect(),
+    let members = match bot.get_chat_administrators(chat).await {
+        Ok(members) => members,
         Err(e) => {
             tracing::warn!(error = %e, chat = chat.0, "admin_list_failed");
             return None;
         }
     };
-    let linked_channel = match bot.get_chat(chat).await {
-        Ok(full) => full.linked_chat_id(),
+    let admins = members
+        .iter()
+        .filter_map(|m| Some((m.user.id.0, rights_of(&m.kind)?)))
+        .collect();
+    let (linked_channel, username) = match bot.get_chat(chat).await {
+        Ok(full) => (full.linked_chat_id(), full.username().map(str::to_owned)),
         Err(e) => {
             tracing::warn!(error = %e, chat = chat.0, "chat_info_failed");
-            None
+            (None, None)
         }
+    };
+    let channel_username = match linked_channel {
+        Some(channel) => match bot.get_chat(ChatId(channel)).await {
+            Ok(full) => full.username().map(str::to_owned),
+            Err(e) => {
+                tracing::debug!(error = %e, chat = chat.0, "linked_channel_unavailable");
+                None
+            }
+        },
+        None => None,
     };
     Some(ChatInfo {
         fetched: now,
         admins,
         linked_channel,
+        own_accounts: [username, channel_username]
+            .into_iter()
+            .flatten()
+            .chain(members.into_iter().filter_map(|m| m.user.username))
+            .filter_map(|name| links::account_key(&name))
+            .collect(),
     })
 }
 
@@ -209,6 +241,7 @@ mod tests {
                 },
             )]),
             linked_channel: None,
+            own_accounts: Vec::new(),
         }
     }
 

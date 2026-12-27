@@ -6,6 +6,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The bot learns from bans. When a member is banned, by the bot, with `/spam`
+  or by an admin in Telegram, it remembers the sites, channels and bots their
+  bio and profile channel advertise. The next newcomer with one of them gets
+  the configured action on joining (reason `learned_profile`), whatever
+  language the profile is in. Common sites, the group, its channel and its
+  admins are never learned; `/ban`, too many warnings and bans of trusted
+  members teach nothing. "Not spam" clears a link for good, and undoing a ban
+  by hand forgets it. `/status` shows `learned_links`. See ADR 0013.
+- Storefronts in profiles (`ANTISPAM_PROFILE_AD_SCRIPTS`, default `chinese`).
+  A newcomer whose bio or profile channel has a link next to Chinese text, or
+  a shop on a known Chinese card-shop platform, is treated as a profile ad. A
+  Chinese name alone, or a link to a site like GitHub, is not. None of the
+  12,439 messages and 458 member names in the reference chat export trips the
+  rule; bios are not part of the export.
+
+### Changed
+- Reports about a profile show the bio and channel that were read, not only
+  the name.
+
 ## [0.4.2] - 2026-12-22
 
 ### Fixed

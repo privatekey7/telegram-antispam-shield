@@ -15,16 +15,20 @@
 //! * [`warnings`]   — admin warnings that add up to a ban.
 //! * [`store`]      — optional SQLite file that keeps state across restarts.
 //! * [`shield`]     — the decision engine tying the above together.
+//! * [`links`]      — where a profile sends people: sites, channels, bots.
+//! * [`banned_links`] — destinations learned from banned members' profiles.
 //! * [`flood`]      — per-user message rate and repeat detection.
 //! * [`config`]     — runtime settings read from environment variables.
 //! * [`access`]     — the admin rights each admin action needs.
 
 pub mod access;
+pub mod banned_links;
 pub mod config;
 pub mod features;
 pub mod flood;
 pub mod heuristics;
 pub mod history;
+pub mod links;
 pub mod meta;
 pub mod model;
 pub mod moderation;

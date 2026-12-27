@@ -17,7 +17,7 @@ use telegram_antispam_shield::trust;
 
 use super::actions::{self, FloodAction, Sender};
 use super::reports::{self, Incident};
-use super::{chats, commands, polling, rights, AppState};
+use super::{chats, commands, polling, profiles, rights, AppState};
 
 const START_TEXT: &str = "🛡 Anti-Spam Shield is running.\n\n\
 Add me to your group and grant the \"Delete messages\" admin right. \
@@ -214,37 +214,46 @@ async fn moderate(bot: &Bot, state: &AppState, msg: &Message, edited: bool) {
     reports::send(bot, state, incident).await;
 }
 
-/// Joins seen as `chat_member` updates (large groups may hide join messages).
+/// Membership changes: joins (large groups may hide join messages), bans,
+/// whoever made them, and undone bans.
 pub async fn on_chat_member(
     bot: Bot,
     update: ChatMemberUpdated,
     state: Arc<AppState>,
 ) -> ResponseResult<()> {
-    let joined =
-        !update.old_chat_member.kind.is_present() && update.new_chat_member.kind.is_present();
     let user = &update.new_chat_member.user;
-    if joined && !user.is_bot && chat_allowed(&bot, &state, update.chat.id).await {
+    if user.is_bot || !chat_allowed(&bot, &state, update.chat.id).await {
+        return Ok(());
+    }
+    let (old, new) = (&update.old_chat_member.kind, &update.new_chat_member.kind);
+    if old.is_banned() && !new.is_banned() {
+        state.shield().unbanned(update.chat.id.0, user.id.0 as i64);
+    }
+    if !old.is_banned() && new.is_banned() {
+        profiles::learn_from_ban(&bot, &state, update.chat.id, user).await;
+    }
+    if !old.is_present() && new.is_present() {
         on_join(&bot, &state, &update.chat, user, None).await;
     }
     Ok(())
 }
 
 /// Remember the join for the newcomer rule and, the first time the join is
-/// seen, judge the newcomer's profile: an ad in the name or bio gets the
-/// configured action and a report without waiting for a message. The
-/// "joined" `notice` of such a member is deleted, whichever sighting
+/// seen, judge the newcomer's profile: an ad in the name, bio or channel
+/// gets the configured action and a report without waiting for a message.
+/// The "joined" `notice` of such a member is deleted, whichever sighting
 /// judged it, because the notice itself shows the ad to the whole chat.
 async fn on_join(bot: &Bot, state: &AppState, chat: &Chat, user: &User, notice: Option<MessageId>) {
     let (chat_id, user_id) = (chat.id.0, user.id.0 as i64);
     let first = state.shield().joined(chat_id, user_id, Instant::now());
-    let reason = if first {
-        judge_profile(bot, state, chat_id, user).await
+    let judged = if first {
+        profiles::judge(bot, state, chat_id, user).await
     } else {
         None
     };
-    let ad = reason.is_some() || state.shield().joined_with_profile_ad(chat_id, user_id);
+    let ad = judged.is_some() || state.shield().joined_with_profile_ad(chat_id, user_id);
     if !ad || state.settings.dry_run {
-        if let Some(reason) = reason {
+        if let Some((reason, _)) = judged {
             log_profile_ad(state, chat_id, user_id, reason);
         }
         return;
@@ -252,49 +261,22 @@ async fn on_join(bot: &Bot, state: &AppState, chat: &Chat, user: &User, notice: 
     if let Some(id) = notice {
         actions::delete_all(bot, chat.id, [id.0]).await;
     }
-    let Some(reason) = reason else {
+    let Some((reason, profile)) = judged else {
         return; // judged and punished on the other sighting
     };
     log_profile_ad(state, chat_id, user_id, reason);
     let sender = Sender::User(user);
     actions::punish_spammer(bot, state.settings.action, chat.id, &sender).await;
-    let profile = sender.profile_name();
     let incident = Incident {
         chat,
         sender: &sender,
-        text: &profile,
+        text: &profile.text(),
         reason,
         score: 1.0,
         deleted: usize::from(notice.is_some()),
         edited: false,
     };
     reports::send(bot, state, incident).await;
-}
-
-/// The profile rule on a newcomer: the name first, then the bio, which
-/// costs a request and is read only when the name passes.
-async fn judge_profile(bot: &Bot, state: &AppState, chat: i64, user: &User) -> Option<Reason> {
-    if !state.settings.block_profile_ads {
-        return None;
-    }
-    let (user_id, name) = (user.id.0 as i64, Sender::User(user).profile_name());
-    if let Some(reason) = state.shield().judge_profile(chat, user_id, &name, None) {
-        return Some(reason);
-    }
-    if state.shield().is_trusted(chat, user_id) {
-        return None;
-    }
-    let bio = match bot.get_chat(user.id).await {
-        Ok(full) => full.bio().map(str::to_owned),
-        Err(e) => {
-            tracing::debug!(error = %e, user = user_id, "bio_unavailable");
-            None
-        }
-    };
-    let bio = bio?;
-    state
-        .shield()
-        .judge_profile(chat, user_id, &name, Some(&bio))
 }
 
 fn log_profile_ad(state: &AppState, chat: i64, user: i64, reason: Reason) {
@@ -525,7 +507,10 @@ fn status_text(state: &AppState) -> String {
         None => "memory (resets on restart)".to_string(),
     };
     let on_off = |on: bool| if on { "on" } else { "off" };
-    let learned = state.shield().learned_spam();
+    let (learned, learned_links) = {
+        let shield = state.shield();
+        (shield.learned_spam(), shield.learned_links())
+    };
     let reports = match (settings.report_chat, settings.owner_id) {
         (Some(chat), _) => format!("chat {chat}"),
         (None, Some(_)) => "owner (private)".to_string(),
@@ -547,7 +532,7 @@ fn status_text(state: &AppState) -> String {
         "🛡 Anti-Spam Shield\nthreshold: {threshold:.2} (model from {} chars)\naction: {:?}\n\
          dry_run: {}\njob_offers: {}\nprofile_ads: {}\nnewcomer_links: {}\ncampaigns: {}\nrepeat_limit: {}\n\
          bot_mentions: {}\nmixed_script_words: {}\nemoji_limit: {}\nopt_in: {}\n\
-         learned_spam: {learned}\nwarn_limit: {}\nreports: {reports}\n\
+         learned_spam: {learned}\nlearned_links: {learned_links}\nwarn_limit: {}\nreports: {reports}\n\
          trust: {trust_line}\nstorage: {storage}\nexempt_admins: {}\nallowed_chats: {allowed}\n\
          leave_unknown_chats: {}\nflood: {flood_line}",
         settings.model_min_chars,

@@ -22,8 +22,13 @@ machine with Docker — a server, a Raspberry Pi, a NAS or a container platform.
   default — real chats don't recruit in the open.
 - 🔞 **Ads in profiles:** a newcomer whose name advertises adult content or a
   link, or whose bio does, is removed on joining, before they write anything,
-  and their "joined" notice goes too. Members who rename themselves into an
+  and their "joined" notice goes too. So is one whose bio or channel is a
+  storefront in a language your chat does not use. Members who rename themselves into an
   ad later are caught on their next message.
+- 🎓 **Learns from bans:** ban a spammer, by hand or with the bot, and it
+  remembers the shop, channel and bot in their profile. The next account
+  advertising the same is banned as it joins. "Not spam" undoes a mistake
+  for good.
 - 🕵️ **Sees through tricks:** invisible characters inside words, links hidden
   under text, inline buttons that only automation can attach, and spam posted
   on behalf of a channel.
@@ -157,7 +162,8 @@ All settings are **environment variables**: put them in `.env` next to
 | `ANTISPAM_BLOCK_HIDDEN_CHARACTERS` | `true` | Treat invisible characters inside words (`act​ive`) as spam. People don't type them; filter dodgers do. |
 | `ANTISPAM_BLOCK_INLINE_KEYBOARDS` | `true` | Treat inline buttons on a member's message as spam. A person can't attach buttons; only automation such as a business bot can (messages sent via inline bots are not affected). |
 | `ANTISPAM_BLOCK_JOB_OFFERS` | `true` | Treat job and income offers (remote work, side income, "earn $X a day") as spam when they mention pay or ask to DM. Talking about work is fine. |
-| `ANTISPAM_BLOCK_PROFILE_ADS` | `true` | Treat a member whose name or `@username` advertises adult content ("🔞", "nudes", "эскорт") or a link, or whose bio advertises adult content or a `t.me/+` invite, as a spammer: on joining (the action applies and the "joined" notice is deleted) and on every message until they are trusted. Ordinary links in a bio are fine. |
+| `ANTISPAM_BLOCK_PROFILE_ADS` | `true` | Treat a member whose name or `@username` advertises adult content ("🔞", "nudes", "эскорт") or a link, or whose bio advertises adult content or a `t.me/+` invite, as a spammer: on joining (the action applies and the "joined" notice is deleted) and, for the name, on every message until they are trusted. A storefront in the bio or the profile's channel counts too (see the next row), and so does anything a banned member's profile advertised ([ADR 0013](docs/adr/0013-learning-from-bans.md)). Other links in a bio are fine. |
+| `ANTISPAM_PROFILE_AD_SCRIPTS` | `chinese` | A bio or channel description with text in one of these scripts **and** a link is a storefront. A Chinese name, or a link to GitHub or YouTube, is not. Takes the names of `ANTISPAM_BLOCKED_SCRIPTS`; set your own if your chat speaks Chinese, or `none`. |
 | `ANTISPAM_TRUST_AFTER` | `3` | Clean messages after which a member is trusted: the model, job-offer and newcomer-link checks stop for them (buttons, hidden characters, invite links and repeats still apply). `0` checks everyone. |
 | `ANTISPAM_TRUST_MIN_CHARS` | `10` | Shorter messages ("+", "hi") don't count toward trust. |
 | `ANTISPAM_TRUST_TTL_DAYS` | `90` | Trust lapses after this many days without a clean message; the member then earns it again. Keeps a dormant or sold account from spending old trust. `0` = never lapses. |
@@ -166,7 +172,7 @@ All settings are **environment variables**: put them in `.env` next to
 | `ANTISPAM_REPEAT_LIMIT` | `3` | Spam when one member posts the same text (15+ characters) this many times within the history window, even slowly. `0` turns it off. |
 | `ANTISPAM_HISTORY_WINDOW_SECS` | `86400` | How long messages and joins are remembered for the rules above. |
 | `ANTISPAM_CLEANUP_ON_BAN` | `true` | When the action is `ban` or `mute`, also delete the spammer's other messages from the history window. |
-| `ANTISPAM_DATA_DIR` | `/data` in Docker | Folder for `antispam.db`, which keeps trusted members, learned samples, warnings and reports across restarts ([what it holds](docs/hosting.md#what-the-database-holds)). Unset = memory only. |
+| `ANTISPAM_DATA_DIR` | `/data` in Docker | Folder for `antispam.db`, which keeps trusted members, learned samples and links, warnings and reports across restarts ([what it holds](docs/hosting.md#what-the-database-holds)). Unset = memory only. |
 | `ANTISPAM_HEARTBEAT_FILE` | `/tmp/antispam-heartbeat` | Heartbeat behind the image's `HEALTHCHECK` ([docs/hosting.md](docs/hosting.md#health)). |
 | `ANTISPAM_MODEL_MIN_CHARS` | `20` | Messages shorter than this and without links skip the model ("лс", "всем привет" carry too little signal). No recall loss on the test data. |
 | `ANTISPAM_BLOCK_BOT_MENTIONS` | `true` | Treat a message that is only a bot's `@username` (`@gjwgjglkewbot`), the trigger of business-bot spam, as spam. |

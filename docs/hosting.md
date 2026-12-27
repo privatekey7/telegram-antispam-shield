@@ -212,6 +212,9 @@ small tmpfs there. Set `ANTISPAM_HEARTBEAT_FILE` to move the file.
   last warning.
 - **samples**: texts admins marked as spam or not spam, stored as hashed word
   lists, at most 1,000 per kind and chat.
+- **profile_links**: sites, channels and bots from the profiles of banned
+  members, with the ID of the member, at most 1,000 per chat (see
+  [ADR 0013](adr/0013-learning-from-bans.md)).
 - **reports**: the last 1,000 spam reports, with the chat, the sender's ID and
   the first 800 characters of the text, for the report buttons.
 - **samples_unscoped**: samples from before 0.2.1, never used (see

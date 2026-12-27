@@ -71,8 +71,11 @@ pub enum Reason {
     TooManyMentions,
     Forwarded,
     JobOffer,
-    /// An ad in the sender's name or bio (adult content, links, invites).
+    /// An ad in the sender's name, bio or channel (adult content, links,
+    /// invites, a storefront).
     ProfileAd,
+    /// The profile advertises what a banned member's profile did.
+    LearnedProfile,
     Model,
 }
 
@@ -112,6 +115,7 @@ impl Reason {
             Reason::Forwarded => "forwarded",
             Reason::JobOffer => "job_offer",
             Reason::ProfileAd => "profile_ad",
+            Reason::LearnedProfile => "learned_profile",
             Reason::Model => "ml_model",
         }
     }
@@ -193,12 +197,28 @@ pub fn classify(
     }
 }
 
-/// Whether a new member's profile is an ad: the name (with `@username`) or
-/// the bio, when the bot could read it. Trusted members are not judged by
-/// their profile (see [`classify`]); the caller skips them.
-pub fn is_profile_spam(settings: &Settings, name: &str, bio: Option<&str>) -> bool {
+/// What a new member's profile says, as far as the bot could read it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Profile<'a> {
+    /// Full name with `@username`.
+    pub name: &'a str,
+    pub bio: Option<&'a str>,
+    /// Title, `@username` and description of the channel in the profile.
+    pub channel: Option<&'a str>,
+}
+
+/// Whether a new member's profile is an ad. The channel is only checked for
+/// a storefront: ordinary channels do carry "18+" notes and invites. Trusted
+/// members are not judged by their profile (see [`classify`]); the caller
+/// skips them.
+pub fn is_profile_spam(settings: &Settings, profile: &Profile<'_>) -> bool {
+    let is_storefront = |text: &str| heuristics::is_storefront(text, &settings.profile_ad_scripts);
     settings.block_profile_ads
-        && (heuristics::is_profile_ad(name) || bio.is_some_and(heuristics::is_bio_ad))
+        && (heuristics::is_profile_ad(profile.name)
+            || profile
+                .bio
+                .is_some_and(|bio| heuristics::is_bio_ad(bio) || is_storefront(bio))
+            || profile.channel.is_some_and(is_storefront))
 }
 
 /// Opt-in word lists and the shape checks of [`meta`], in order of precision.
@@ -348,13 +368,30 @@ mod tests {
             block_profile_ads: false,
             ..Settings::default()
         };
-        assert!(!is_profile_spam(&settings, "🔞 nudes", Some("интим")));
+        assert!(!is_profile_spam(
+            &settings,
+            &Profile {
+                name: "🔞 nudes",
+                bio: Some("интим"),
+                channel: None
+            }
+        ));
         assert!(is_profile_spam(
             &Settings::default(),
-            "Anna",
-            Some("интим 18+")
+            &Profile {
+                name: "Anna",
+                bio: Some("интим 18+"),
+                channel: None
+            }
         ));
-        assert!(!is_profile_spam(&Settings::default(), "Anna", None));
+        assert!(!is_profile_spam(
+            &Settings::default(),
+            &Profile {
+                name: "Anna",
+                bio: None,
+                channel: None
+            }
+        ));
     }
 
     #[test]

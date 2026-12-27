@@ -49,6 +49,9 @@ pub struct Settings {
     /// Treat ads in a member's name or bio as spam, checked on join and on
     /// every message (see [`crate::heuristics::is_profile_ad`]).
     pub block_profile_ads: bool,
+    /// Writing systems that, together with a link, make a member's bio or
+    /// channel an ad (see [`crate::heuristics::is_storefront`]).
+    pub profile_ad_scripts: Vec<Script>,
     /// Treat invisible characters inside words (`act\u{200B}ive`) as spam.
     pub block_hidden_characters: bool,
     /// Treat inline buttons on a person's message as spam (only automation,
@@ -125,6 +128,7 @@ impl Default for Settings {
             block_invite_links: true,
             block_job_offers: true,
             block_profile_ads: true,
+            profile_ad_scripts: vec![Script::Chinese],
             block_hidden_characters: true,
             block_inline_keyboards: true,
             exempt_admins: true,
@@ -272,6 +276,8 @@ impl Settings {
             block_invite_links: env_bool("ANTISPAM_BLOCK_INVITE_LINKS", d.block_invite_links),
             block_job_offers: env_bool("ANTISPAM_BLOCK_JOB_OFFERS", d.block_job_offers),
             block_profile_ads: env_bool("ANTISPAM_BLOCK_PROFILE_ADS", d.block_profile_ads),
+            profile_ad_scripts: profile_ad_scripts(env::var("ANTISPAM_PROFILE_AD_SCRIPTS").ok())
+                .unwrap_or(d.profile_ad_scripts),
             block_hidden_characters: env_bool(
                 "ANTISPAM_BLOCK_HIDDEN_CHARACTERS",
                 d.block_hidden_characters,
@@ -389,6 +395,23 @@ fn parse_list(raw: Option<String>) -> Vec<String> {
         .filter(|p| !p.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+/// `ANTISPAM_PROFILE_AD_SCRIPTS`: a list of scripts, or `none`. `None` when
+/// unset, blank or without a single known name (the default applies): a typo
+/// must not silently switch the check off.
+fn profile_ad_scripts(raw: Option<String>) -> Option<Vec<Script>> {
+    let names = parse_list(raw);
+    if let [only] = names.as_slice() {
+        if only.eq_ignore_ascii_case("none") {
+            return Some(Vec::new());
+        }
+    }
+    let scripts: Vec<Script> = names.iter().filter_map(|n| Script::parse(n)).collect();
+    if scripts.len() < names.len() {
+        tracing::warn!("ANTISPAM_PROFILE_AD_SCRIPTS: unknown script names are ignored");
+    }
+    (!scripts.is_empty()).then_some(scripts)
 }
 
 /// `ANTISPAM_TRUST_TTL_DAYS`: `0` = trust never lapses; `None` when unset or
@@ -593,6 +616,20 @@ mod tests {
         };
         assert!(!no_list.chat_allowed(-1001234));
         assert!(no_list.access_warnings()[0].contains("chat_not_allowed"));
+    }
+
+    #[test]
+    fn profile_ad_scripts_switch_off_only_with_none() {
+        let parse = |raw: &str| profile_ad_scripts(Some(raw.into()));
+
+        assert_eq!(parse("none"), Some(vec![]));
+        assert_eq!(
+            parse("chinese, arabic, klingon"),
+            Some(vec![Script::Chinese, Script::Arabic])
+        );
+        assert_eq!(parse("klingon"), None, "a typo keeps the default");
+        assert_eq!(parse(" "), None);
+        assert_eq!(profile_ad_scripts(None), None);
     }
 
     #[test]

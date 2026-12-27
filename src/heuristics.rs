@@ -7,11 +7,14 @@
 //! * Job and income offers ("remote work, 300$ a day, DM me"). Real community
 //!   chats do not recruit in the open; such offers go to private messages.
 //! * Ads in a member's profile: adult content or links in the name, adult
-//!   content or invites in the bio. Such accounts often never write: their
+//!   content or invites in the bio, a storefront in the bio or in the
+//!   channel shown in the profile. Such accounts often never write: their
 //!   "joined the group" notice is the ad.
 
 use regex::Regex;
 use std::sync::LazyLock;
+
+use crate::meta::{self, Script};
 
 /// Telegram private-group invite links on every Telegram domain
 /// (`t.me/+...`, `telegram.me/+...`, `telegram.dog/joinchat/...`), the
@@ -140,6 +143,25 @@ pub fn is_bio_ad(bio: &str) -> bool {
     ADULT_AD.is_match(&bio) || is_invite_link(&bio)
 }
 
+/// Chinese card-shop platforms (发卡网), where resellers sell accounts and
+/// keys, by address and by name. Each seller's shop is a page there.
+static SHOP_PLATFORM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(ldxp|wzyp)\.cn\b|发卡网|自动发卡|链动小铺")
+        .expect("shop-platform regex is valid")
+});
+
+/// Whether a bio or a channel's description is a storefront: a shop on a
+/// known platform, or a link next to text in one of `scripts`, writing the
+/// chat's members do not use. Neither the script nor a link is enough on its
+/// own: a member may well be Chinese, and members do link their channels.
+/// Links to sites where everyone has a page (GitHub, YouTube) do not count.
+pub fn is_storefront(text: &str, scripts: &[Script]) -> bool {
+    let text = crate::text::fold(text);
+    SHOP_PLATFORM.is_match(&text)
+        || (meta::blocked_script(&text, scripts).is_some()
+            && (is_invite_link(&text) || !crate::links::links(&text).is_empty()))
+}
+
 /// Whether `text` contains a Telegram private-group invite link.
 pub fn is_invite_link(text: &str) -> bool {
     INVITE_LINK.is_match(text)
@@ -264,6 +286,38 @@ mod tests {
         assert!(is_bio_ad("Заходи t.me/+AbCdEf"));
         assert!(!is_bio_ad("Backend dev, мой канал t.me/mychannel"));
         assert!(!is_bio_ad("💕 https://telegra.ph/-11-14-3145"));
+    }
+
+    #[test]
+    fn flags_storefronts() {
+        let texts = [
+            "账号批发 https://shop.example/A1 https://t.me/example_shop",
+            "低价会员 pay.example.cn/shop/1 客服 @example_bot",
+            "工具分享 t.me/+AbCdEf",
+            "my shop: https://pay.ldxp.cn/shop/1",
+            "WZYP.CN/shop/1",
+            "自动发卡 24h",
+        ];
+        for text in texts {
+            assert!(is_storefront(text, &[Script::Chinese]), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_script_or_a_link_alone_is_no_storefront() {
+        let texts = [
+            "程序员，喜欢开源",
+            "程序员 https://github.com/someone",
+            "联系 @someone",
+            "Backend dev, мой канал t.me/mychannel",
+            "учу 中文, канал t.me/mychannel",
+            "エンジニア https://blog.example/me",
+            "",
+        ];
+        for text in texts {
+            assert!(!is_storefront(text, &[Script::Chinese]), "{text}");
+        }
+        assert!(!is_storefront("工具分享 https://t.me/example_shop", &[]));
     }
 
     #[test]

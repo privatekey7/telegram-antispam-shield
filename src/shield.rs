@@ -9,14 +9,16 @@
 //! and [`Shield::warn`].
 
 use std::collections::hash_map::RandomState;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::hash::{BuildHasher, Hasher};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use crate::banned_links::BannedLinks;
 use crate::config::Settings;
 use crate::history::{Echoes, History};
+use crate::links;
 use crate::model::Model;
-use crate::moderation::{classify, MessageFacts, Reason, Standing, Verdict};
+use crate::moderation::{classify, MessageFacts, Profile, Reason, Standing, Verdict};
 use crate::samples::Samples;
 use crate::store::{ReportRecord, SampleKind, Store};
 use crate::text;
@@ -87,18 +89,24 @@ pub struct Shield {
     trust: Trust,
     history: History,
     samples: Samples,
+    banned_links: BannedLinks,
+    /// Members about to be banned for how they behave, not for what they
+    /// advertise: their bans teach nothing.
+    no_lesson: HashSet<(i64, i64)>,
     warnings: Warnings,
     reports: Reports,
 }
 
 impl Shield {
-    /// An engine; `store` makes trust, samples, warnings and reports durable
+    /// An engine; `store` makes trust, lessons, warnings and reports durable
     /// (see ADR 0007).
     pub fn new(model: Model, settings: Settings, store: Option<Store>) -> Shield {
         Shield {
             trust: Trust::new(settings.trust.clone(), store.clone()),
             history: History::new(settings.history_window),
             samples: Samples::new(settings.similarity_threshold, store.clone()),
+            banned_links: BannedLinks::new(store.clone()),
+            no_lesson: HashSet::new(),
             warnings: Warnings::new(store.clone()),
             reports: Reports {
                 store,
@@ -121,6 +129,11 @@ impl Shield {
     /// Number of spam samples learned from admins, in all chats.
     pub fn learned_spam(&self) -> usize {
         self.samples.spam_count()
+    }
+
+    /// Number of sites, channels and bots learned from bans, in all chats.
+    pub fn learned_links(&self) -> usize {
+        self.banned_links.count()
     }
 
     /// Decide about `msg` and update history and trust (edits update
@@ -179,8 +192,12 @@ impl Shield {
     }
 
     /// An admin said `text` from `sender` is not spam: learn it as such for
-    /// `chat`, trust the sender and drop their warnings.
+    /// `chat`, trust the sender, drop their warnings and clear what `text`
+    /// and their profile advertise. (`text` is the profile itself when that
+    /// was the reason.)
     pub fn vouch(&mut self, chat: i64, sender: i64, text: &str) {
+        self.banned_links
+            .clear(chat, sender, &links::destinations(text));
         self.samples.learn(chat, SampleKind::Ham, text);
         self.trust.approve(chat, sender);
         self.warnings.clear(chat, sender);
@@ -196,8 +213,38 @@ impl Shield {
         if ban {
             self.warnings.clear(chat, sender);
             self.trust.revoke(chat, sender);
+            self.skip_lesson(chat, sender);
         }
         (count, ban)
+    }
+
+    /// `user` is about to be banned from `chat` for something other than an
+    /// ad (`/ban`, too many warnings): do not learn their profile.
+    pub fn skip_lesson(&mut self, chat: i64, user: i64) {
+        self.no_lesson.insert((chat, user));
+    }
+
+    /// Whether the ban of `user` in `chat`, just seen, should teach the bot.
+    /// A regular's channel is likely one other members know too.
+    pub fn ban_teaches(&mut self, chat: i64, user: i64) -> bool {
+        let skipped = self.no_lesson.remove(&(chat, user));
+        self.settings.block_profile_ads && !skipped && !self.trust.is_trusted(chat, user)
+    }
+
+    /// Remember the `destinations` advertised in the profile of `user`,
+    /// banned in `chat`. Returns how many were new.
+    pub fn learn_from_ban(
+        &mut self,
+        chat: i64,
+        user: i64,
+        destinations: &BTreeSet<String>,
+    ) -> usize {
+        self.banned_links.learn(chat, user, destinations)
+    }
+
+    /// The ban of `user` in `chat` was undone: forget what it taught.
+    pub fn unbanned(&mut self, chat: i64, user: i64) {
+        self.banned_links.forget(chat, user);
     }
 
     /// Keep a spam report for its buttons and return what they carry.
@@ -242,25 +289,34 @@ impl Shield {
         self.history.joined(chat, user, now)
     }
 
-    /// Judge the profile of `user`, who just joined `chat`: `name` is the
-    /// full name with `@username`, `bio` the bio when the bot could read it.
-    /// Trusted members (a regular rejoining) are not judged. A verdict of
+    /// Judge the `profile` of `user`, who just joined `chat`: is it an ad, or
+    /// does it advertise what a banned member's profile did? Trusted members (a regular rejoining) are not judged. A verdict of
     /// spam is remembered for [`Shield::joined_with_profile_ad`].
-    pub fn judge_profile(
-        &mut self,
-        chat: i64,
-        user: i64,
-        name: &str,
-        bio: Option<&str>,
-    ) -> Option<Reason> {
-        if self.trust.is_trusted(chat, user)
-            || !crate::moderation::is_profile_spam(&self.settings, name, bio)
-        {
+    pub fn judge_profile(&mut self, chat: i64, user: i64, profile: &Profile<'_>) -> Option<Reason> {
+        if !self.settings.block_profile_ads || self.trust.is_trusted(chat, user) {
             return None;
         }
+        let reason = if crate::moderation::is_profile_spam(&self.settings, profile) {
+            Reason::ProfileAd
+        } else if self.advertises_banned(chat, profile) {
+            Reason::LearnedProfile
+        } else {
+            return None;
+        };
         self.history.mark_profile_ad(chat, user);
         self.trust.revoke(chat, user);
-        Some(Reason::ProfileAd)
+        Some(reason)
+    }
+
+    fn advertises_banned(&self, chat: i64, profile: &Profile<'_>) -> bool {
+        [Some(profile.name), profile.bio, profile.channel]
+            .into_iter()
+            .flatten()
+            .any(|text| {
+                self.banned_links
+                    .find(chat, &links::destinations(text))
+                    .is_some()
+            })
     }
 
     /// Whether `user`'s latest join in `chat` was judged an ad, so its
@@ -278,6 +334,7 @@ impl Shield {
     /// periodically.
     pub fn sweep(&mut self, now: Instant) {
         self.history.sweep(now);
+        self.no_lesson.clear();
         self.trust.prune();
         self.warnings.prune(crate::trust::unix_now());
     }
@@ -503,6 +560,130 @@ mod tests {
         );
     }
 
+    fn named(name: &str) -> Profile<'_> {
+        Profile {
+            name,
+            ..Profile::default()
+        }
+    }
+
+    fn with_bio(bio: &str) -> Profile<'_> {
+        Profile {
+            name: "Анна",
+            bio: Some(bio),
+            channel: None,
+        }
+    }
+
+    /// The bot sees the ban of `user`, whose bio is `bio`.
+    fn ban(shield: &mut Shield, user: i64, bio: &str) {
+        if shield.ban_teaches(CHAT, user) {
+            shield.learn_from_ban(CHAT, user, &links::destinations(bio));
+        }
+    }
+
+    #[test]
+    fn a_ban_stops_the_next_account_with_the_same_shop() {
+        let mut shield = shield();
+        let next = with_bio("Лучшие цены: www.shop.example/a1 и чат @example_chat");
+        assert_eq!(shield.judge_profile(CHAT, 2, &next), None);
+
+        ban(&mut shield, 1, "Магазин https://shop.example/A1");
+
+        assert_eq!(
+            shield.judge_profile(CHAT, 2, &next),
+            Some(Reason::LearnedProfile)
+        );
+        let other_page = with_bio("https://shop.example/b2");
+        assert_eq!(shield.judge_profile(CHAT, 3, &other_page), None);
+        assert_eq!(shield.judge_profile(-2, 2, &next), None, "another chat");
+    }
+
+    #[test]
+    fn a_banned_contact_is_recognised_when_it_joins_itself() {
+        let mut shield = shield();
+        ban(&mut shield, 1, "Пишите @example_seller");
+
+        let seller = shield.judge_profile(CHAT, 2, &named("Иван @Example_Seller"));
+
+        assert_eq!(seller, Some(Reason::LearnedProfile));
+    }
+
+    #[test]
+    fn a_shop_in_the_profile_channel_is_an_ad() {
+        let mut shield = shield();
+        let profile = Profile {
+            name: "Анна",
+            bio: None,
+            channel: Some("小铺子 @example_shop\nhttps://shop.example/1"),
+        };
+
+        assert_eq!(
+            shield.judge_profile(CHAT, 1, &profile),
+            Some(Reason::ProfileAd)
+        );
+    }
+
+    #[test]
+    fn bans_for_behaviour_teach_nothing() {
+        // Arrange
+        let mut shield = shield();
+        let bio = "Мой канал @example_blog";
+        let limit = shield.settings().warn_limit;
+
+        // Act: banned with /ban, after warnings, and by hand but a regular.
+        shield.skip_lesson(CHAT, 1);
+        ban(&mut shield, 1, bio);
+        for _ in 0..limit {
+            shield.warn(CHAT, 2, 1_800_000_000);
+        }
+        ban(&mut shield, 2, bio);
+        shield.trust.approve(CHAT, 3);
+        ban(&mut shield, 3, bio);
+
+        // Assert
+        assert_eq!(shield.learned_links(), 0);
+        assert_eq!(shield.judge_profile(CHAT, 4, &with_bio(bio)), None);
+    }
+
+    #[test]
+    fn not_spam_on_a_profile_report_clears_its_links_for_good() {
+        // Arrange: a community channel got learned from a spammer's bio.
+        let mut shield = shield();
+        let bio = "Читаю @example_news";
+        ban(&mut shield, 1, bio);
+        assert!(shield.judge_profile(CHAT, 2, &with_bio(bio)).is_some());
+
+        // Act: the report's text is the profile.
+        shield.vouch(CHAT, 2, "Анна\nЧитаю @example_news");
+        ban(&mut shield, 3, bio);
+
+        // Assert
+        assert_eq!(shield.judge_profile(CHAT, 4, &with_bio(bio)), None);
+    }
+
+    #[test]
+    fn an_undone_ban_lets_the_member_back_in() {
+        let mut shield = shield();
+        let bio = "Мой канал @example_blog";
+        ban(&mut shield, 1, bio);
+
+        shield.unbanned(CHAT, 1);
+
+        assert_eq!(shield.judge_profile(CHAT, 1, &with_bio(bio)), None);
+    }
+
+    #[test]
+    fn the_profile_switch_turns_learning_off() {
+        let settings = Settings {
+            block_profile_ads: false,
+            ..Settings::default()
+        };
+        let mut shield = Shield::new(Model::load_default().unwrap(), settings, None);
+
+        assert!(!shield.ban_teaches(CHAT, 1));
+    }
+
     #[test]
     fn an_ad_in_a_newcomers_name_is_judged_once_per_join() {
         let mut shield = shield();
@@ -511,12 +692,12 @@ mod tests {
 
         assert!(shield.joined(CHAT, 9, now));
         assert_eq!(
-            shield.judge_profile(CHAT, 9, name, None),
+            shield.judge_profile(CHAT, 9, &named(name)),
             Some(Reason::ProfileAd)
         );
         assert!(!shield.joined(CHAT, 9, now + mins(1)));
         assert!(shield.joined_with_profile_ad(CHAT, 9));
-        assert_eq!(shield.judge_profile(CHAT, 10, "Artur", None), None);
+        assert_eq!(shield.judge_profile(CHAT, 10, &named("Artur")), None);
         assert!(!shield.joined_with_profile_ad(CHAT, 10));
     }
 
@@ -524,7 +705,7 @@ mod tests {
     fn a_trusted_member_is_not_judged_by_profile() {
         let mut shield = shield();
         shield.vouch(CHAT, 9, "обычное сообщение");
-        assert_eq!(shield.judge_profile(CHAT, 9, "Sexy Anna", None), None);
+        assert_eq!(shield.judge_profile(CHAT, 9, &named("Sexy Anna")), None);
     }
 
     #[test]

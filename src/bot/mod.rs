@@ -10,6 +10,7 @@ mod commands;
 mod handlers;
 pub mod health;
 mod polling;
+mod profiles;
 mod reports;
 mod rights;
 

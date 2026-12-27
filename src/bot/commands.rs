@@ -1,7 +1,8 @@
 //! Admin commands in a group, sent as a reply to the offending message:
 //!
 //! * `/spam` — delete it and the author's recent messages, ban the author and
-//!   learn the text, so similar messages are deleted automatically;
+//!   learn the text (and, like every ban, what the author's profile
+//!   advertises), so similar messages are deleted automatically;
 //! * `/ban`  — the same without learning;
 //! * `/warn` — delete it and warn the author; `ANTISPAM_WARN_LIMIT` warnings
 //!   within a month mean a ban.
@@ -120,6 +121,8 @@ pub async fn run(bot: &Bot, state: &AppState, msg: &Message, command: Command) {
                 let mut shield = state.shield();
                 if command == Command::Spam {
                     shield.learn_spam(chat.0, sender.id(), text);
+                } else {
+                    shield.skip_lesson(chat.0, sender.id());
                 }
                 shield.recent_from(chat.0, sender.id())
             };

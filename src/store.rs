@@ -61,6 +61,17 @@ const MIGRATIONS: &[&str] = &[
     // after a database reset, tokens do not. Older reports keep token 0, which
     // only buttons from before this migration (`ham:<id>`) carry.
     "ALTER TABLE reports ADD COLUMN token INTEGER NOT NULL DEFAULT 0;",
+    // Sites, channels and bots from the profiles of banned members (ADR 0013).
+    // `banned = 0`: an admin cleared the destination, so it is not learned.
+    "CREATE TABLE profile_links (
+        id         INTEGER PRIMARY KEY,
+        chat_id    INTEGER NOT NULL,
+        user_id    INTEGER NOT NULL,
+        link       TEXT    NOT NULL,
+        banned     INTEGER NOT NULL,
+        added_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+        UNIQUE (chat_id, link)
+    );",
 ];
 
 /// One member's standing in one chat.
@@ -103,6 +114,16 @@ pub struct SampleRecord {
 pub struct WarningRecord {
     pub count: u32,
     pub updated_at: i64,
+}
+
+/// A destination from the profile of `user_id`: learned from their ban, or
+/// (`banned: false`) cleared by an admin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkRecord {
+    pub chat_id: i64,
+    pub user_id: i64,
+    pub link: String,
+    pub banned: bool,
 }
 
 /// What a spam report remembers, so its buttons work after a restart.
@@ -271,6 +292,42 @@ impl Store {
     pub fn prune_warnings(&self, before: i64) -> Result<()> {
         self.conn()
             .execute("DELETE FROM warnings WHERE updated_at < ?1", [before])?;
+        Ok(())
+    }
+
+    /// Destinations of all chats, oldest first.
+    pub fn links(&self) -> Result<Vec<LinkRecord>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT chat_id, user_id, link, banned FROM profile_links ORDER BY id")?;
+        let rows = stmt.query_map([], |row| {
+            Ok(LinkRecord {
+                chat_id: row.get(0)?,
+                user_id: row.get(1)?,
+                link: row.get(2)?,
+                banned: row.get(3)?,
+            })
+        })?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// Add a destination the chat does not have yet. Limits are kept by the
+    /// caller.
+    pub fn add_link(&self, record: &LinkRecord) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO profile_links (chat_id, user_id, link, banned) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT DO NOTHING",
+            params![record.chat_id, record.user_id, record.link, record.banned],
+        )?;
+        Ok(())
+    }
+
+    /// Delete `link` from `chat_id`.
+    pub fn remove_link(&self, chat_id: i64, link: &str) -> Result<()> {
+        self.conn().execute(
+            "DELETE FROM profile_links WHERE chat_id = ?1 AND link = ?2",
+            params![chat_id, link],
+        )?;
         Ok(())
     }
 
